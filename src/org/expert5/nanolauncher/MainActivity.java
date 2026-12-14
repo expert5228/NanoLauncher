@@ -310,8 +310,7 @@ public class MainActivity extends Activity {
         settingsRootScroll.setVisibility(View.GONE);
         setContentView(screenSwitcher);
 
-        screenSwitcher.requestFocus();
-        searchBox.clearFocus();
+        focusHomeCleanly();
 
         IntentFilter filter = new IntentFilter();
         filter.addAction(Intent.ACTION_PACKAGE_ADDED);
@@ -336,6 +335,13 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         updateDefaultLauncherBanner();
+
+        // При возврате из запущенного приложения восстанавливаем чистое состояние рабочего стола,
+        // чтобы аппаратная кнопка Menu корректно открывала меню без необходимости заходить в Control Center.
+        if (!inSettingsScreen && !inControlCenterScreen) {
+            ensureHomeScreenActive();
+        }
+
         if (inControlCenterScreen) {
             registerBatteryReceiverSafe();
             updateControlCenterStats();
@@ -363,11 +369,42 @@ public class MainActivity extends Activity {
         setIntent(intent);
         if (inSettingsScreen) {
             closeSettingsScreen();
-        }
-        if (inControlCenterScreen) {
+        } else if (inControlCenterScreen) {
             closeControlCenterScreen();
+        } else {
+            ensureHomeScreenActive();
         }
         hideKeyboard();
+    }
+
+    private void ensureHomeScreenActive() {
+        inSettingsScreen = false;
+        inControlCenterScreen = false;
+        if (settingsRootScroll != null) {
+            settingsRootScroll.setVisibility(View.GONE);
+        }
+        if (controlCenterScroll != null) {
+            controlCenterScroll.setVisibility(View.GONE);
+        }
+        if (homeRootLayout != null) {
+            homeRootLayout.setVisibility(View.VISIBLE);
+        }
+        focusHomeCleanly();
+    }
+
+    private void focusHomeCleanly() {
+        try {
+            if (searchBox != null) {
+                searchBox.clearFocus();
+            }
+            if (homeRootLayout != null) {
+                homeRootLayout.clearChildFocus(searchBox);
+            }
+            if (screenSwitcher != null) {
+                screenSwitcher.requestFocus();
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     @Override
@@ -783,7 +820,7 @@ public class MainActivity extends Activity {
         aboutBox.addView(aboutIcon, new LinearLayout.LayoutParams(aboutIconSize, aboutIconSize));
 
         aboutTitleView = new TextView(this);
-        aboutTitleView.setText("Nano Launcher 1.1");
+        aboutTitleView.setText("Nano Launcher 1.1-hotfix");
         aboutTitleView.setTextSize(20f);
         aboutTitleView.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams aboutTitleLp = new LinearLayout.LayoutParams(
@@ -1084,8 +1121,7 @@ public class MainActivity extends Activity {
             controlCenterScroll.setVisibility(View.GONE);
         }
         homeRootLayout.setVisibility(View.VISIBLE);
-        screenSwitcher.requestFocus();
-        searchBox.clearFocus();
+        focusHomeCleanly();
         hideKeyboard();
     }
 
@@ -1527,7 +1563,6 @@ public class MainActivity extends Activity {
             if (torchCamera != null) {
                 Camera.Parameters params = torchCamera.getParameters();
                 if (params != null) {
-                    // Используем строковые константы/рефлексию для совместимости с API 1-4
                     boolean flashSupported = false;
                     try {
                         Method getSupportedFlash = Camera.Parameters.class.getMethod("getSupportedFlashModes");
@@ -1545,7 +1580,6 @@ public class MainActivity extends Activity {
                             }
                         }
                     } catch (NoSuchMethodException nsme) {
-                        // На API < 5 пробуем установить параметр напрямую
                         params.set("flash-mode", "torch");
                         flashSupported = true;
                     }
@@ -1694,7 +1728,6 @@ public class MainActivity extends Activity {
                         if (running != null) {
                             for (ActivityManager.RunningAppProcessInfo proc : running) {
                                 if (proc == null || proc.pkgList == null) continue;
-                                // Пропускаем критически важные системные и видимые процессы
                                 if (proc.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE) {
                                     continue;
                                 }
@@ -1709,7 +1742,6 @@ public class MainActivity extends Activity {
                                         } catch (Exception ignored) {
                                         }
                                     } else {
-                                        // Фоллбэк для API 1-7
                                         try {
                                             am.restartPackage(pkg);
                                         } catch (Exception ignored) {
@@ -1999,8 +2031,7 @@ public class MainActivity extends Activity {
         inSettingsScreen = false;
         settingsRootScroll.setVisibility(View.GONE);
         homeRootLayout.setVisibility(View.VISIBLE);
-        screenSwitcher.requestFocus();
-        searchBox.clearFocus();
+        focusHomeCleanly();
         hideKeyboard();
     }
 
@@ -2513,6 +2544,20 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public boolean onPrepareOptionsMenu(Menu menu) {
+        if (menu != null) {
+            for (int i = 0; i < menu.size(); i++) {
+                MenuItem item = menu.getItem(i);
+                if (item != null) {
+                    item.setEnabled(true);
+                    item.setVisible(true);
+                }
+            }
+        }
+        return super.onPrepareOptionsMenu(menu);
+    }
+
+    @Override
     public boolean onOptionsItemSelected(MenuItem item) {
         int id = item.getItemId();
         if (id == MENU_SETTINGS) {
@@ -2590,12 +2635,7 @@ public class MainActivity extends Activity {
             if (searchBox != null && searchBox.getText().length() > 0) {
                 searchBox.setText("");
             }
-            if (searchBox != null) {
-                searchBox.clearFocus();
-            }
-            if (screenSwitcher != null) {
-                screenSwitcher.requestFocus();
-            }
+            focusHomeCleanly();
             return true;
         }
         return super.onKeyDown(keyCode, event);
