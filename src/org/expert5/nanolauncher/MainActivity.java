@@ -1,6 +1,7 @@
 package org.expert5.nanolauncher;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
@@ -17,11 +18,18 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
+import android.hardware.Camera;
+import android.location.LocationManager;
+import android.net.ConnectivityManager;
+import android.net.NetworkInfo;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -29,28 +37,42 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.Menu;
 import android.view.MenuItem;
+import android.view.MotionEvent;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.AbsListView;
 import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.GridView;
+import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ScrollView;
+import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.BufferedReader;
 import java.io.DataOutputStream;
 import java.io.File;
+import java.io.FileReader;
 import java.io.InputStreamReader;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.net.URLEncoder;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -66,6 +88,8 @@ public class MainActivity extends Activity {
 
     private static final String PREFS_NAME = "nano_prefs";
     private static final String KEY_SHOW_SEARCH = "show_search";
+    private static final String KEY_WEB_SEARCH = "web_search";
+    private static final String KEY_SEARCH_ENGINE = "search_engine";
     private static final String KEY_SHOW_ICONS = "show_icons";
     private static final String KEY_SHOW_LABELS = "show_labels";
     private static final String KEY_GRID_MODE = "grid_mode";
@@ -74,7 +98,24 @@ public class MainActivity extends Activity {
     private static final String KEY_SHOW_DOCK = "show_dock";
     private static final String KEY_DOCK_ICONS = "dock_icons";
     private static final String KEY_ANTI_OOM = "anti_oom";
+    private static final String KEY_CONTROL_CENTER = "control_center";
     private static final String KEY_DOCK_PREFIX = "dock_slot_";
+
+    private static final String[] SEARCH_ENGINE_NAMES = new String[]{
+            "FrogFind",
+            "DuckDuckGo Lite",
+            "Bing",
+            "Wiby (Retro Web)",
+            "Google (Basic)"
+    };
+
+    private static final String[] SEARCH_ENGINE_URLS = new String[]{
+            "http://frogfind.com/?q=",
+            "http://lite.duckduckgo.com/lite/?q=",
+            "http://www.bing.com/search?q=",
+            "http://wiby.me/?q=",
+            "http://www.google.com/search?q="
+    };
 
     private static final int MENU_SETTINGS = 1;
     private static final int MENU_WALLPAPER = 2;
@@ -100,6 +141,8 @@ public class MainActivity extends Activity {
 
     private SharedPreferences prefs;
     private boolean showSearch;
+    private boolean webSearch;
+    private int searchEngineIndex;
     private boolean showIcons;
     private boolean showLabels;
     private boolean gridMode;
@@ -108,6 +151,7 @@ public class MainActivity extends Activity {
     private boolean showDock;
     private boolean dockIcons;
     private boolean antiOom;
+    private boolean controlCenterEnabled;
 
     private final List<AppEntry> allApps = new ArrayList<AppEntry>();
     private final List<AppEntry> filteredApps = new ArrayList<AppEntry>();
@@ -119,12 +163,47 @@ public class MainActivity extends Activity {
     private Handler mainHandler;
     private boolean isScrolling = false;
     private boolean inSettingsScreen = false;
+    private boolean inControlCenterScreen = false;
 
     private FrameLayout screenSwitcher;
     private LinearLayout homeRootLayout;
     private ScrollView settingsRootScroll;
 
+    // Control Center UI (ленивая инициализация)
+    private ScrollView controlCenterScroll;
+    private LinearLayout controlCenterContentLayout;
+    private LinearLayout ccInfoBox;
+    private TextView ccTitleView;
+    private TextView ccRamText;
+    private TextView ccBatteryText;
+    private TextView ccUptimeText;
+    private Button ccBackBtn;
+    private Button ccWifiBtn;
+    private Button ccBtBtn;
+    private Button ccDataBtn;
+    private Button ccGpsBtn;
+    private Button ccTorchBtn;
+    private Button ccCleanMemBtn;
+    private FrameLayout screenTorchOverlay;
+    private SurfaceView dummyCameraSurface;
+
+    private Camera torchCamera;
+    private boolean isTorchOn = false;
+    private boolean isScreenTorchOn = false;
+    private float savedWindowBrightness = -1.0f;
+
+    private int batteryLevelPercent = -1;
+    private int batteryTempTenths = 0;
+    private boolean batteryReceiverRegistered = false;
+
+    private float swipeStartX = 0f;
+    private float swipeStartY = 0f;
+    private int touchSlopPx = 24;
+
+    private LinearLayout searchContainer;
     private EditText searchBox;
+    private Button clearSearchBtn;
+    private ImageButton webSearchBtn;
     private FrameLayout contentContainer;
     private AbsListView appsView;
     private LinearLayout dockContainer;
@@ -136,6 +215,8 @@ public class MainActivity extends Activity {
     private Button setDefaultBtn;
 
     private CheckBox cbShowSearch;
+    private CheckBox cbWebSearch;
+    private Spinner spSearchEngine;
     private CheckBox cbShowIcons;
     private CheckBox cbShowLabels;
     private CheckBox cbGridMode;
@@ -144,6 +225,7 @@ public class MainActivity extends Activity {
     private CheckBox cbShowDock;
     private CheckBox cbDockIcons;
     private CheckBox cbAntiOom;
+    private CheckBox cbControlCenter;
     private TextView settingsTitleView;
     private TextView aboutTitleView;
     private TextView aboutDashView;
@@ -152,6 +234,35 @@ public class MainActivity extends Activity {
 
     private int iconSizePx;
     private int dockIconSizePx;
+
+    private final Runnable ccRefreshRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (inControlCenterScreen && controlCenterScroll != null) {
+                updateControlCenterStats();
+                updateControlCenterButtons();
+                if (mainHandler != null) {
+                    mainHandler.postDelayed(this, 2000);
+                }
+            }
+        }
+    };
+
+    private final BroadcastReceiver batteryReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null) return;
+            int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+            int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+            if (level >= 0 && scale > 0) {
+                batteryLevelPercent = (level * 100) / scale;
+            }
+            batteryTempTenths = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
+            if (inControlCenterScreen) {
+                updateControlCenterStats();
+            }
+        }
+    };
 
     private final BroadcastReceiver pkgReceiver = new BroadcastReceiver() {
         @Override
@@ -176,6 +287,11 @@ public class MainActivity extends Activity {
         float density = getResources().getDisplayMetrics().density;
         iconSizePx = (int) (36 * density + 0.5f);
         dockIconSizePx = (int) (34 * density + 0.5f);
+        try {
+            touchSlopPx = ViewConfiguration.get(this).getScaledTouchSlop();
+        } catch (Exception ignored) {
+            touchSlopPx = (int) (24 * density + 0.5f);
+        }
 
         screenSwitcher = new FrameLayout(this);
         screenSwitcher.setFocusable(true);
@@ -220,6 +336,25 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         updateDefaultLauncherBanner();
+        if (inControlCenterScreen) {
+            registerBatteryReceiverSafe();
+            updateControlCenterStats();
+            updateControlCenterButtons();
+            if (mainHandler != null) {
+                mainHandler.removeCallbacks(ccRefreshRunnable);
+                mainHandler.postDelayed(ccRefreshRunnable, 2000);
+            }
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (mainHandler != null) {
+            mainHandler.removeCallbacks(ccRefreshRunnable);
+        }
+        unregisterBatteryReceiverSafe();
+        turnOffTorch();
     }
 
     @Override
@@ -229,7 +364,38 @@ public class MainActivity extends Activity {
         if (inSettingsScreen) {
             closeSettingsScreen();
         }
+        if (inControlCenterScreen) {
+            closeControlCenterScreen();
+        }
         hideKeyboard();
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (controlCenterEnabled && !inSettingsScreen && !isScreenTorchOn && ev != null) {
+            int action = ev.getAction() & 0xff;
+            if (action == MotionEvent.ACTION_DOWN) {
+                swipeStartX = ev.getX();
+                swipeStartY = ev.getY();
+            } else if (action == MotionEvent.ACTION_UP) {
+                float dx = ev.getX() - swipeStartX;
+                float dy = ev.getY() - swipeStartY;
+                float absDx = Math.abs(dx);
+                float absDy = Math.abs(dy);
+                float minSwipeDistance = Math.max(touchSlopPx * 2.5f, 60f);
+
+                if (absDx > minSwipeDistance && absDx > absDy * 1.5f) {
+                    if (!inControlCenterScreen && dx > 0) {
+                        openControlCenterScreen();
+                        return true;
+                    } else if (inControlCenterScreen && dx < 0) {
+                        closeControlCenterScreen();
+                        return true;
+                    }
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev);
     }
 
     private void buildHomeLayout(float density) {
@@ -238,13 +404,61 @@ public class MainActivity extends Activity {
         homeRootLayout.setFocusable(true);
         homeRootLayout.setFocusableInTouchMode(true);
 
+        searchContainer = new LinearLayout(this);
+        searchContainer.setOrientation(LinearLayout.HORIZONTAL);
+        searchContainer.setGravity(Gravity.CENTER_VERTICAL);
+
         searchBox = new EditText(this);
         searchBox.setHint("Поиск...");
         searchBox.setSingleLine(true);
         searchBox.setFocusable(true);
         searchBox.setFocusableInTouchMode(true);
+        searchBox.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         int pad = (int) (8 * density + 0.5f);
         searchBox.setPadding(pad, pad, pad, pad);
+
+        clearSearchBtn = new Button(this);
+        clearSearchBtn.setText("X");
+        clearSearchBtn.setTextSize(14f);
+        clearSearchBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        clearSearchBtn.setBackgroundColor(Color.TRANSPARENT);
+        clearSearchBtn.setVisibility(View.GONE);
+        int clearBtnWidth = (int) (36 * density + 0.5f);
+        clearSearchBtn.setPadding(0, 0, 0, 0);
+        clearSearchBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                searchBox.setText("");
+            }
+        });
+
+        webSearchBtn = new ImageButton(this);
+        webSearchBtn.setImageResource(android.R.drawable.ic_menu_search);
+        webSearchBtn.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        webSearchBtn.setBackgroundColor(Color.TRANSPARENT);
+        int webBtnWidth = (int) (42 * density + 0.5f);
+        int webBtnPad = (int) (6 * density + 0.5f);
+        webSearchBtn.setPadding(webBtnPad, webBtnPad, webBtnPad, webBtnPad);
+        webSearchBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                performWebSearch();
+            }
+        });
+
+        searchBox.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            @Override
+            public boolean onEditorAction(TextView v, int actionId, KeyEvent event) {
+                if (actionId == EditorInfo.IME_ACTION_SEARCH ||
+                        (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_DOWN)) {
+                    if (webSearch && searchBox.getText().toString().trim().length() > 0) {
+                        performWebSearch();
+                        return true;
+                    }
+                }
+                return false;
+            }
+        });
 
         searchBox.addTextChangedListener(new TextWatcher() {
             @Override
@@ -252,12 +466,27 @@ public class MainActivity extends Activity {
 
             @Override
             public void onTextChanged(CharSequence s, int start, int before, int count) {
-                applyFilter(s.toString());
+                String text = s.toString();
+                applyFilter(text);
+                if (clearSearchBtn != null) {
+                    clearSearchBtn.setVisibility(text.length() > 0 ? View.VISIBLE : View.GONE);
+                }
             }
 
             @Override
             public void afterTextChanged(Editable s) {}
         });
+
+        LinearLayout.LayoutParams searchBoxParams = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT);
+        searchBoxParams.weight = 1.0f;
+        searchContainer.addView(searchBox, searchBoxParams);
+
+        searchContainer.addView(clearSearchBtn, new LinearLayout.LayoutParams(
+                clearBtnWidth, LinearLayout.LayoutParams.FILL_PARENT));
+
+        searchContainer.addView(webSearchBtn, new LinearLayout.LayoutParams(
+                webBtnWidth, LinearLayout.LayoutParams.FILL_PARENT));
 
         contentContainer = new FrameLayout(this);
 
@@ -268,7 +497,7 @@ public class MainActivity extends Activity {
         int dockPad = (int) (4 * density + 0.5f);
         dockContainer.setPadding(dockPad, dockPad, dockPad, dockPad);
 
-        homeRootLayout.addView(searchBox, new LinearLayout.LayoutParams(
+        homeRootLayout.addView(searchContainer, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.FILL_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
 
@@ -282,6 +511,26 @@ public class MainActivity extends Activity {
         homeRootLayout.addView(dockContainer, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.FILL_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
+    }
+
+    private void performWebSearch() {
+        String rawQuery = searchBox.getText().toString().trim();
+        if (rawQuery.length() == 0) {
+            Toast.makeText(this, "Введите запрос для поиска", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        int idx = searchEngineIndex;
+        if (idx < 0 || idx >= SEARCH_ENGINE_URLS.length) {
+            idx = 0;
+        }
+        try {
+            String encoded = URLEncoder.encode(rawQuery, "UTF-8");
+            String fullUrl = SEARCH_ENGINE_URLS[idx] + encoded;
+            Intent browserIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(fullUrl));
+            startActivity(browserIntent);
+        } catch (Exception e) {
+            Toast.makeText(this, "Браузер не найден", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void buildSettingsLayout(float density) {
@@ -328,7 +577,7 @@ public class MainActivity extends Activity {
         settingsContentLayout.addView(defaultBannerBox, bannerLp);
 
         Button backBtn = new Button(this);
-        backBtn.setText("← Назад к рабочему столу");
+        backBtn.setText("<- Назад к рабочему столу");
         backBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -354,6 +603,35 @@ public class MainActivity extends Activity {
         cbShowSearch = new CheckBox(this);
         cbShowSearch.setText("Показывать поиск");
         settingsContentLayout.addView(cbShowSearch);
+
+        cbWebSearch = new CheckBox(this);
+        cbWebSearch.setText("Поиск в Сети");
+        settingsContentLayout.addView(cbWebSearch);
+
+        spSearchEngine = new Spinner(this);
+        ArrayAdapter<String> engineAdapter = new ArrayAdapter<String>(
+                this,
+                android.R.layout.simple_spinner_item,
+                SEARCH_ENGINE_NAMES);
+        engineAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spSearchEngine.setAdapter(engineAdapter);
+        spSearchEngine.setSelection(searchEngineIndex);
+        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.FILL_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        spLp.leftMargin = (int) (24 * density + 0.5f);
+        spLp.bottomMargin = (int) (4 * density + 0.5f);
+        spSearchEngine.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                searchEngineIndex = position;
+                saveSettings();
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {}
+        });
+        settingsContentLayout.addView(spSearchEngine, spLp);
 
         cbShowIcons = new CheckBox(this);
         cbShowIcons.setText("Показывать иконки в списке");
@@ -383,6 +661,10 @@ public class MainActivity extends Activity {
         cbDockIcons.setText("Иконки в доке");
         settingsContentLayout.addView(cbDockIcons);
 
+        cbControlCenter = new CheckBox(this);
+        cbControlCenter.setText("Включить Control Center");
+        settingsContentLayout.addView(cbControlCenter);
+
         cbAntiOom = new CheckBox(this);
         cbAntiOom.setText("Анти OOM Killer (требуется Root)");
         settingsContentLayout.addView(cbAntiOom);
@@ -395,6 +677,16 @@ public class MainActivity extends Activity {
                 boolean oldAntiOom = antiOom;
 
                 showSearch = cbShowSearch.isChecked();
+                if (!showSearch) {
+                    webSearch = false;
+                    cbWebSearch.setChecked(false);
+                    cbWebSearch.setEnabled(false);
+                } else {
+                    cbWebSearch.setEnabled(true);
+                    webSearch = cbWebSearch.isChecked();
+                }
+                spSearchEngine.setVisibility((showSearch && webSearch) ? View.VISIBLE : View.GONE);
+
                 showIcons = cbShowIcons.isChecked();
 
                 if (!showIcons) {
@@ -411,7 +703,12 @@ public class MainActivity extends Activity {
                 darkTheme = cbDarkTheme.isChecked();
                 showDock = cbShowDock.isChecked();
                 dockIcons = cbDockIcons.isChecked();
+                controlCenterEnabled = cbControlCenter.isChecked();
                 boolean requestedAntiOom = cbAntiOom.isChecked();
+
+                if (!controlCenterEnabled) {
+                    destroyControlCenterLazy();
+                }
 
                 if (!showSearch && oldSearch && searchBox != null) {
                     searchBox.setText("");
@@ -443,6 +740,7 @@ public class MainActivity extends Activity {
         };
 
         cbShowSearch.setOnClickListener(toggleListener);
+        cbWebSearch.setOnClickListener(toggleListener);
         cbShowIcons.setOnClickListener(toggleListener);
         cbShowLabels.setOnClickListener(toggleListener);
         cbGridMode.setOnClickListener(toggleListener);
@@ -450,6 +748,7 @@ public class MainActivity extends Activity {
         cbDarkTheme.setOnClickListener(toggleListener);
         cbShowDock.setOnClickListener(toggleListener);
         cbDockIcons.setOnClickListener(toggleListener);
+        cbControlCenter.setOnClickListener(toggleListener);
         cbAntiOom.setOnClickListener(toggleListener);
 
         Button siteBtn = new Button(this);
@@ -484,7 +783,7 @@ public class MainActivity extends Activity {
         aboutBox.addView(aboutIcon, new LinearLayout.LayoutParams(aboutIconSize, aboutIconSize));
 
         aboutTitleView = new TextView(this);
-        aboutTitleView.setText("Nano Launcher 1.0");
+        aboutTitleView.setText("Nano Launcher 1.1");
         aboutTitleView.setTextSize(20f);
         aboutTitleView.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams aboutTitleLp = new LinearLayout.LayoutParams(
@@ -521,6 +820,939 @@ public class MainActivity extends Activity {
 
         settingsRootScroll.addView(settingsContentLayout);
     }
+
+    // ==================== CONTROL CENTER (ЛЕНИВАЯ ИНИЦИАЛИЗАЦИЯ) ====================
+
+    private void ensureControlCenterBuilt() {
+        if (controlCenterScroll != null) {
+            return;
+        }
+
+        float density = getResources().getDisplayMetrics().density;
+        int pad = (int) (14 * density + 0.5f);
+        int gap = (int) (8 * density + 0.5f);
+
+        controlCenterScroll = new ScrollView(this);
+        controlCenterScroll.setFillViewport(true);
+
+        controlCenterContentLayout = new LinearLayout(this);
+        controlCenterContentLayout.setOrientation(LinearLayout.VERTICAL);
+        controlCenterContentLayout.setPadding(pad, pad, pad, pad);
+
+        // Верхняя панель с заголовком и кнопкой "Назад"
+        LinearLayout headerRow = new LinearLayout(this);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        ccTitleView = new TextView(this);
+        ccTitleView.setText("Control Center");
+        ccTitleView.setTextSize(18f);
+        ccTitleView.setTypeface(Typeface.DEFAULT_BOLD);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT);
+        titleLp.weight = 1.0f;
+        headerRow.addView(ccTitleView, titleLp);
+
+        ccBackBtn = new Button(this);
+        ccBackBtn.setText("Назад ->");
+        ccBackBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                closeControlCenterScreen();
+            }
+        });
+        headerRow.addView(ccBackBtn, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout.LayoutParams headerLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.FILL_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        headerLp.bottomMargin = gap;
+        controlCenterContentLayout.addView(headerRow, headerLp);
+
+        // Инфоблок: ОЗУ, Батарея, Аптайм
+        ccInfoBox = new LinearLayout(this);
+        ccInfoBox.setOrientation(LinearLayout.VERTICAL);
+        int infoPad = (int) (10 * density + 0.5f);
+        ccInfoBox.setPadding(infoPad, infoPad, infoPad, infoPad);
+
+        ccRamText = new TextView(this);
+        ccRamText.setTextSize(14f);
+        ccRamText.setText("ОЗУ: вычисление...");
+        ccInfoBox.addView(ccRamText);
+
+        ccBatteryText = new TextView(this);
+        ccBatteryText.setTextSize(14f);
+        ccBatteryText.setText("Батарея: вычисление...");
+        LinearLayout.LayoutParams batLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.FILL_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        batLp.topMargin = (int) (4 * density + 0.5f);
+        ccInfoBox.addView(ccBatteryText, batLp);
+
+        ccUptimeText = new TextView(this);
+        ccUptimeText.setTextSize(14f);
+        ccUptimeText.setText("Аптайм: вычисление...");
+        LinearLayout.LayoutParams upLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.FILL_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        upLp.topMargin = (int) (4 * density + 0.5f);
+        ccInfoBox.addView(ccUptimeText, upLp);
+
+        LinearLayout.LayoutParams infoBoxLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.FILL_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        infoBoxLp.bottomMargin = (int) (12 * density + 0.5f);
+        controlCenterContentLayout.addView(ccInfoBox, infoBoxLp);
+
+        // Сетка переключателей (2 колонки, 3 ряда)
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        ccWifiBtn = new Button(this);
+        ccBtBtn = new Button(this);
+        addGridButton(row1, ccWifiBtn, gap, false);
+        addGridButton(row1, ccBtBtn, gap, true);
+        controlCenterContentLayout.addView(row1, createRowParams(gap));
+
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        ccDataBtn = new Button(this);
+        ccGpsBtn = new Button(this);
+        addGridButton(row2, ccDataBtn, gap, false);
+        addGridButton(row2, ccGpsBtn, gap, true);
+        controlCenterContentLayout.addView(row2, createRowParams(gap));
+
+        LinearLayout row3 = new LinearLayout(this);
+        row3.setOrientation(LinearLayout.HORIZONTAL);
+        ccTorchBtn = new Button(this);
+        ccCleanMemBtn = new Button(this);
+        ccCleanMemBtn.setText("Очистить память");
+        addGridButton(row3, ccTorchBtn, gap, false);
+        addGridButton(row3, ccCleanMemBtn, gap, true);
+        controlCenterContentLayout.addView(row3, createRowParams(gap));
+
+        // Скрытый SurfaceView 1x1 для совместимости Camera preview на Android 1.x-2.x
+        dummyCameraSurface = new SurfaceView(this);
+        try {
+            SurfaceHolder holder = dummyCameraSurface.getHolder();
+            if (holder != null && Build.VERSION.SDK_INT < 11) {
+                holder.setType(SurfaceHolder.SURFACE_TYPE_PUSH_BUFFERS);
+            }
+        } catch (Exception ignored) {
+        }
+        controlCenterContentLayout.addView(dummyCameraSurface, new LinearLayout.LayoutParams(1, 1));
+
+        ccWifiBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleWifi();
+            }
+        });
+
+        ccBtBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleBluetooth();
+            }
+        });
+
+        ccDataBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleMobileData();
+            }
+        });
+
+        ccGpsBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleGps();
+            }
+        });
+
+        ccTorchBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleTorch();
+            }
+        });
+
+        ccCleanMemBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                cleanMemoryAsync();
+            }
+        });
+
+        controlCenterScroll.addView(controlCenterContentLayout);
+        controlCenterScroll.setVisibility(View.GONE);
+        screenSwitcher.addView(controlCenterScroll, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.FILL_PARENT,
+                FrameLayout.LayoutParams.FILL_PARENT));
+
+        applyControlCenterTheme();
+    }
+
+    private LinearLayout.LayoutParams createRowParams(int bottomMargin) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.FILL_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = bottomMargin;
+        return lp;
+    }
+
+    private void addGridButton(LinearLayout row, Button btn, int gap, boolean isSecond) {
+        float density = getResources().getDisplayMetrics().density;
+        btn.setTextSize(13f);
+        btn.setMinHeight((int) (54 * density + 0.5f));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.weight = 1.0f;
+        if (isSecond) {
+            lp.leftMargin = gap / 2;
+        } else {
+            lp.rightMargin = gap / 2;
+        }
+        row.addView(btn, lp);
+    }
+
+    private void destroyControlCenterLazy() {
+        inControlCenterScreen = false;
+        if (mainHandler != null) {
+            mainHandler.removeCallbacks(ccRefreshRunnable);
+        }
+        unregisterBatteryReceiverSafe();
+        turnOffTorch();
+
+        if (screenTorchOverlay != null && screenSwitcher != null) {
+            screenSwitcher.removeView(screenTorchOverlay);
+            screenTorchOverlay = null;
+        }
+        if (controlCenterScroll != null && screenSwitcher != null) {
+            screenSwitcher.removeView(controlCenterScroll);
+            controlCenterScroll = null;
+            controlCenterContentLayout = null;
+            ccInfoBox = null;
+            ccTitleView = null;
+            ccRamText = null;
+            ccBatteryText = null;
+            ccUptimeText = null;
+            ccBackBtn = null;
+            ccWifiBtn = null;
+            ccBtBtn = null;
+            ccDataBtn = null;
+            ccGpsBtn = null;
+            ccTorchBtn = null;
+            ccCleanMemBtn = null;
+            dummyCameraSurface = null;
+        }
+    }
+
+    private void openControlCenterScreen() {
+        if (!controlCenterEnabled) return;
+        ensureControlCenterBuilt();
+        applyControlCenterTheme();
+
+        inControlCenterScreen = true;
+        inSettingsScreen = false;
+
+        homeRootLayout.setVisibility(View.GONE);
+        settingsRootScroll.setVisibility(View.GONE);
+        controlCenterScroll.setVisibility(View.VISIBLE);
+        controlCenterScroll.scrollTo(0, 0);
+
+        hideKeyboard();
+        registerBatteryReceiverSafe();
+        updateControlCenterStats();
+        updateControlCenterButtons();
+
+        if (mainHandler != null) {
+            mainHandler.removeCallbacks(ccRefreshRunnable);
+            mainHandler.postDelayed(ccRefreshRunnable, 2000);
+        }
+    }
+
+    private void closeControlCenterScreen() {
+        inControlCenterScreen = false;
+        if (mainHandler != null) {
+            mainHandler.removeCallbacks(ccRefreshRunnable);
+        }
+        unregisterBatteryReceiverSafe();
+
+        if (controlCenterScroll != null) {
+            controlCenterScroll.setVisibility(View.GONE);
+        }
+        homeRootLayout.setVisibility(View.VISIBLE);
+        screenSwitcher.requestFocus();
+        searchBox.clearFocus();
+        hideKeyboard();
+    }
+
+    private void applyControlCenterTheme() {
+        if (controlCenterScroll == null) return;
+        int bgColor = darkTheme ? Color.BLACK : Color.WHITE;
+        int boxColor = darkTheme ? Color.rgb(26, 26, 26) : Color.rgb(232, 232, 232);
+        int textColor = darkTheme ? Color.WHITE : Color.BLACK;
+
+        if (showWallpaper) {
+            controlCenterScroll.setBackgroundColor(darkTheme ? Color.argb(175, 0, 0, 0) : Color.argb(195, 255, 255, 255));
+            ccInfoBox.setBackgroundColor(darkTheme ? Color.argb(200, 25, 25, 25) : Color.argb(210, 235, 235, 235));
+        } else {
+            controlCenterScroll.setBackgroundColor(bgColor);
+            ccInfoBox.setBackgroundColor(boxColor);
+        }
+
+        ccTitleView.setTextColor(textColor);
+        ccRamText.setTextColor(textColor);
+        ccBatteryText.setTextColor(textColor);
+        ccUptimeText.setTextColor(textColor);
+    }
+
+    private void registerBatteryReceiverSafe() {
+        if (!batteryReceiverRegistered) {
+            try {
+                Intent sticky = registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                batteryReceiverRegistered = true;
+                if (sticky != null) {
+                    int level = sticky.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                    int scale = sticky.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+                    if (level >= 0 && scale > 0) {
+                        batteryLevelPercent = (level * 100) / scale;
+                    }
+                    batteryTempTenths = sticky.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void unregisterBatteryReceiverSafe() {
+        if (batteryReceiverRegistered) {
+            try {
+                unregisterReceiver(batteryReceiver);
+            } catch (Exception ignored) {
+            }
+            batteryReceiverRegistered = false;
+        }
+    }
+
+    private void updateControlCenterStats() {
+        if (ccRamText == null || ccBatteryText == null || ccUptimeText == null) return;
+
+        // 1. ОЗУ (ActivityManager + /proc/meminfo для общего объёма на API < 16)
+        long availMb = getAvailableRamMb();
+        long totalMb = getTotalRamMb();
+        if (totalMb > 0) {
+            ccRamText.setText("ОЗУ: свободно " + availMb + " МБ / всего " + totalMb + " МБ");
+        } else {
+            ccRamText.setText("ОЗУ: свободно " + availMb + " МБ");
+        }
+
+        // 2. Батарея (заряд и температура)
+        String batStr = "Батарея: ";
+        if (batteryLevelPercent >= 0) {
+            batStr += batteryLevelPercent + "%";
+        } else {
+            batStr += "н/д";
+        }
+        if (batteryTempTenths > 0) {
+            int whole = batteryTempTenths / 10;
+            int frac = Math.abs(batteryTempTenths % 10);
+            batStr += " (" + whole + "." + frac + " °C)";
+        }
+        ccBatteryText.setText(batStr);
+
+        // 3. Аптайм системы
+        long uptimeSec = SystemClock.elapsedRealtime() / 1000L;
+        long days = uptimeSec / 86400L;
+        long hours = (uptimeSec % 86400L) / 3600L;
+        long mins = (uptimeSec % 3600L) / 60L;
+        long secs = uptimeSec % 60L;
+        String upStr;
+        if (days > 0) {
+            upStr = days + "д " + hours + "ч " + mins + "м";
+        } else if (hours > 0) {
+            upStr = hours + "ч " + mins + "м " + secs + "с";
+        } else {
+            upStr = mins + "м " + secs + "с";
+        }
+        ccUptimeText.setText("Аптайм: " + upStr);
+    }
+
+    private long getAvailableRamMb() {
+        try {
+            ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) {
+                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                return mi.availMem / (1024L * 1024L);
+            }
+        } catch (Exception ignored) {
+        }
+        return 0L;
+    }
+
+    private long getTotalRamMb() {
+        BufferedReader reader = null;
+        try {
+            reader = new BufferedReader(new FileReader("/proc/meminfo"));
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (line.startsWith("MemTotal:")) {
+                    String[] parts = line.split("\\s+");
+                    if (parts.length >= 2) {
+                        long kb = Long.parseLong(parts[1]);
+                        return kb / 1024L;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            try {
+                if (reader != null) reader.close();
+            } catch (Exception ignored) {
+            }
+        }
+        return 0L;
+    }
+
+    private void updateControlCenterButtons() {
+        if (ccWifiBtn == null) return;
+
+        // Wi-Fi
+        boolean wifiOn = isWifiEnabled();
+        ccWifiBtn.setText(wifiOn ? "Wi-Fi: ВКЛ" : "Wi-Fi: ВЫКЛ");
+
+        // Bluetooth (через рефлексию)
+        int btState = getBluetoothStateReflect();
+        if (btState == 1) {
+            ccBtBtn.setText("Bluetooth: ВКЛ");
+        } else if (btState == 0) {
+            ccBtBtn.setText("Bluetooth: ВЫКЛ");
+        } else {
+            ccBtBtn.setText("Bluetooth: н/д");
+        }
+
+        // Мобильные данные
+        int dataState = getMobileDataStateReflect();
+        if (dataState == 1) {
+            ccDataBtn.setText("Моб. сеть: ВКЛ");
+        } else if (dataState == 0) {
+            ccDataBtn.setText("Моб. сеть: ВЫКЛ");
+        } else {
+            ccDataBtn.setText("Моб. сеть: Настр.");
+        }
+
+        // GPS
+        boolean gpsOn = isGpsEnabled();
+        ccGpsBtn.setText(gpsOn ? "GPS: ВКЛ" : "GPS: ВЫКЛ");
+
+        // Фонарик
+        boolean torchActive = isTorchOn || isScreenTorchOn;
+        ccTorchBtn.setText(torchActive ? "Фонарик: ВКЛ" : "Фонарик: ВЫКЛ");
+    }
+
+    // --- Wi-Fi ---
+    private boolean isWifiEnabled() {
+        try {
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                return wm.isWifiEnabled();
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    private void toggleWifi() {
+        try {
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                boolean next = !wm.isWifiEnabled();
+                boolean ok = wm.setWifiEnabled(next);
+                if (ok) {
+                    ccWifiBtn.setText(next ? "Wi-Fi: ВКЛ" : "Wi-Fi: ВЫКЛ");
+                    Toast.makeText(this, next ? "Wi-Fi включается..." : "Wi-Fi выключается...", Toast.LENGTH_SHORT).show();
+                } else {
+                    openWirelessSettingsFallback();
+                }
+            } else {
+                openWirelessSettingsFallback();
+            }
+        } catch (Exception e) {
+            openWirelessSettingsFallback();
+        }
+    }
+
+    // --- Bluetooth (рефлексия для API 1-4) ---
+    // Возвращает: 1 = ВКЛ, 0 = ВЫКЛ, -1 = недоступно
+    private int getBluetoothStateReflect() {
+        try {
+            Class<?> btClass = Class.forName("android.bluetooth.BluetoothAdapter");
+            Method getDefault = btClass.getMethod("getDefaultAdapter");
+            Object adapter = getDefault.invoke(null);
+            if (adapter == null) return -1;
+            Method isEnabled = btClass.getMethod("isEnabled");
+            Boolean enabled = (Boolean) isEnabled.invoke(adapter);
+            return (enabled != null && enabled.booleanValue()) ? 1 : 0;
+        } catch (Exception ignored) {
+        }
+        return -1;
+    }
+
+    private void toggleBluetooth() {
+        try {
+            Class<?> btClass = Class.forName("android.bluetooth.BluetoothAdapter");
+            Method getDefault = btClass.getMethod("getDefaultAdapter");
+            Object adapter = getDefault.invoke(null);
+            if (adapter != null) {
+                Method isEnabled = btClass.getMethod("isEnabled");
+                Boolean enabled = (Boolean) isEnabled.invoke(adapter);
+                if (enabled != null && enabled.booleanValue()) {
+                    Method disable = btClass.getMethod("disable");
+                    disable.invoke(adapter);
+                    ccBtBtn.setText("Bluetooth: ВЫКЛ");
+                    Toast.makeText(this, "Bluetooth выключается...", Toast.LENGTH_SHORT).show();
+                } else {
+                    Method enable = btClass.getMethod("enable");
+                    enable.invoke(adapter);
+                    ccBtBtn.setText("Bluetooth: ВКЛ");
+                    Toast.makeText(this, "Bluetooth включается...", Toast.LENGTH_SHORT).show();
+                }
+                return;
+            }
+        } catch (Exception ignored) {
+        }
+        // Фоллбэк на системные настройки Bluetooth (работает с API 1)
+        try {
+            startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS));
+        } catch (Exception e) {
+            openWirelessSettingsFallback();
+        }
+    }
+
+    // --- Мобильный интернет (рефлексия ConnectivityManager + фоллбэк) ---
+    // Возвращает: 1 = ВКЛ, 0 = ВЫКЛ, -1 = неизвестно
+    private int getMobileDataStateReflect() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return -1;
+            Method getMobileDataEnabled = ConnectivityManager.class.getDeclaredMethod("getMobileDataEnabled");
+            getMobileDataEnabled.setAccessible(true);
+            Boolean enabled = (Boolean) getMobileDataEnabled.invoke(cm);
+            return (enabled != null && enabled.booleanValue()) ? 1 : 0;
+        } catch (Exception ignored) {
+        }
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                NetworkInfo ni = cm.getNetworkInfo(ConnectivityManager.TYPE_MOBILE);
+                if (ni != null && ni.isConnected()) {
+                    return 1;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return -1;
+    }
+
+    private void toggleMobileData() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                int current = getMobileDataStateReflect();
+                boolean next = (current != 1);
+
+                // Способ 1: прямой метод setMobileDataEnabled(boolean)
+                try {
+                    Method setMobileDataEnabled = ConnectivityManager.class.getDeclaredMethod(
+                            "setMobileDataEnabled", boolean.class);
+                    setMobileDataEnabled.setAccessible(true);
+                    setMobileDataEnabled.invoke(cm, Boolean.valueOf(next));
+                    ccDataBtn.setText(next ? "Моб. сеть: ВКЛ" : "Моб. сеть: ВЫКЛ");
+                    Toast.makeText(this, next ? "Мобильные данные включены" : "Мобильные данные выключены", Toast.LENGTH_SHORT).show();
+                    return;
+                } catch (Exception ignored) {
+                }
+
+                // Способ 2: через внутреннее поле mService (ITelephony / IConnectivityManager)
+                try {
+                    Field serviceField = ConnectivityManager.class.getDeclaredField("mService");
+                    serviceField.setAccessible(true);
+                    Object iConnMgr = serviceField.get(cm);
+                    if (iConnMgr != null) {
+                        Method setMethod = iConnMgr.getClass().getDeclaredMethod(
+                                "setMobileDataEnabled", boolean.class);
+                        setMethod.setAccessible(true);
+                        setMethod.invoke(iConnMgr, Boolean.valueOf(next));
+                        ccDataBtn.setText(next ? "Моб. сеть: ВКЛ" : "Моб. сеть: ВЫКЛ");
+                        Toast.makeText(this, next ? "Мобильные данные включены" : "Мобильные данные выключены", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        // Фоллбэк: открываем настройки мобильной сети
+        openMobileNetworkSettingsFallback();
+    }
+
+    private void openMobileNetworkSettingsFallback() {
+        try {
+            Intent intent = new Intent("android.settings.DATA_ROAMING_SETTINGS");
+            startActivity(intent);
+            return;
+        } catch (Exception ignored) {
+        }
+        openWirelessSettingsFallback();
+    }
+
+    private void openWirelessSettingsFallback() {
+        try {
+            startActivity(new Intent(Settings.ACTION_WIRELESS_SETTINGS));
+        } catch (Exception e) {
+            openAndroidSettings();
+        }
+    }
+
+    // --- GPS (Root-переключение при включённом antiOom или переход в настройки) ---
+    private boolean isGpsEnabled() {
+        try {
+            LocationManager lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+            if (lm != null) {
+                return lm.isProviderEnabled(LocationManager.GPS_PROVIDER);
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    private void toggleGps() {
+        final boolean currentlyEnabled = isGpsEnabled();
+        if (antiOom) {
+            final boolean targetState = !currentlyEnabled;
+            Toast.makeText(this, "Переключение GPS через Root...", Toast.LENGTH_SHORT).show();
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    boolean ok = toggleGpsViaRoot(targetState);
+                    final boolean finalOk = ok;
+                    if (mainHandler != null) {
+                        mainHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (finalOk) {
+                                    updateControlCenterButtons();
+                                    Toast.makeText(MainActivity.this,
+                                            targetState ? "GPS включён (Root)" : "GPS выключен (Root)",
+                                            Toast.LENGTH_SHORT).show();
+                                } else {
+                                    openLocationSettingsFallback();
+                                }
+                            }
+                        });
+                    }
+                }
+            }).start();
+        } else {
+            openLocationSettingsFallback();
+        }
+    }
+
+    private boolean toggleGpsViaRoot(boolean enable) {
+        java.lang.Process process = null;
+        DataOutputStream os = null;
+        try {
+            String suBin = findSuBinary();
+            process = Runtime.getRuntime().exec(suBin);
+            os = new DataOutputStream(process.getOutputStream());
+            if (enable) {
+                os.writeBytes("settings put secure location_providers_allowed +gps 2>/dev/null\n");
+                os.writeBytes("sqlite3 /data/data/com.android.providers.settings/databases/settings.db \"UPDATE secure SET value='gps,network' WHERE name='location_providers_allowed';\" 2>/dev/null\n");
+            } else {
+                os.writeBytes("settings put secure location_providers_allowed -gps 2>/dev/null\n");
+                os.writeBytes("sqlite3 /data/data/com.android.providers.settings/databases/settings.db \"UPDATE secure SET value='' WHERE name='location_providers_allowed';\" 2>/dev/null\n");
+            }
+            os.writeBytes("am broadcast -a android.location.PROVIDERS_CHANGED 2>/dev/null\n");
+            os.writeBytes("exit\n");
+            os.flush();
+            int code = process.waitFor();
+            return code == 0 && (isGpsEnabled() == enable);
+        } catch (Exception ignored) {
+            return false;
+        } finally {
+            try {
+                if (os != null) os.close();
+            } catch (Exception ignored) {
+            }
+            try {
+                if (process != null) process.destroy();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void openLocationSettingsFallback() {
+        try {
+            startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS));
+        } catch (Exception e) {
+            openAndroidSettings();
+        }
+    }
+
+    // --- Фонарик (Camera FLASH_MODE_TORCH + фоллбэк на белый экран) ---
+    private void toggleTorch() {
+        if (isTorchOn || isScreenTorchOn) {
+            turnOffTorch();
+            if (ccTorchBtn != null) {
+                ccTorchBtn.setText("Фонарик: ВЫКЛ");
+            }
+        } else {
+            turnOnTorch();
+            if (ccTorchBtn != null) {
+                ccTorchBtn.setText((isTorchOn || isScreenTorchOn) ? "Фонарик: ВКЛ" : "Фонарик: ВЫКЛ");
+            }
+        }
+    }
+
+    private void turnOnTorch() {
+        // Попытка включить аппаратную вспышку через Camera API
+        try {
+            if (torchCamera == null) {
+                torchCamera = Camera.open();
+            }
+            if (torchCamera != null) {
+                Camera.Parameters params = torchCamera.getParameters();
+                if (params != null) {
+                    // Используем строковые константы/рефлексию для совместимости с API 1-4
+                    boolean flashSupported = false;
+                    try {
+                        Method getSupportedFlash = Camera.Parameters.class.getMethod("getSupportedFlashModes");
+                        @SuppressWarnings("unchecked")
+                        List<String> modes = (List<String>) getSupportedFlash.invoke(params);
+                        if (modes != null) {
+                            if (modes.contains("torch")) {
+                                Method setFlashMode = Camera.Parameters.class.getMethod("setFlashMode", String.class);
+                                setFlashMode.invoke(params, "torch");
+                                flashSupported = true;
+                            } else if (modes.contains("on")) {
+                                Method setFlashMode = Camera.Parameters.class.getMethod("setFlashMode", String.class);
+                                setFlashMode.invoke(params, "on");
+                                flashSupported = true;
+                            }
+                        }
+                    } catch (NoSuchMethodException nsme) {
+                        // На API < 5 пробуем установить параметр напрямую
+                        params.set("flash-mode", "torch");
+                        flashSupported = true;
+                    }
+
+                    if (flashSupported) {
+                        torchCamera.setParameters(params);
+                        if (dummyCameraSurface != null && dummyCameraSurface.getHolder() != null) {
+                            torchCamera.setPreviewDisplay(dummyCameraSurface.getHolder());
+                        }
+                        torchCamera.startPreview();
+                        isTorchOn = true;
+                        Toast.makeText(this, "Фонарик включён", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        // Если вспышки нет или произошла ошибка — освобождаем камеру и включаем экранный фонарик
+        releaseCameraSafe();
+        turnOnScreenTorch();
+    }
+
+    private void turnOffTorch() {
+        if (isTorchOn) {
+            try {
+                if (torchCamera != null) {
+                    Camera.Parameters params = torchCamera.getParameters();
+                    if (params != null) {
+                        try {
+                            Method setFlashMode = Camera.Parameters.class.getMethod("setFlashMode", String.class);
+                            setFlashMode.invoke(params, "off");
+                        } catch (NoSuchMethodException nsme) {
+                            params.set("flash-mode", "off");
+                        }
+                        torchCamera.setParameters(params);
+                    }
+                    torchCamera.stopPreview();
+                }
+            } catch (Exception ignored) {
+            }
+            releaseCameraSafe();
+            isTorchOn = false;
+        }
+        if (isScreenTorchOn) {
+            turnOffScreenTorch();
+        }
+    }
+
+    private void releaseCameraSafe() {
+        if (torchCamera != null) {
+            try {
+                torchCamera.release();
+            } catch (Exception ignored) {
+            }
+            torchCamera = null;
+        }
+    }
+
+    private void turnOnScreenTorch() {
+        if (screenSwitcher == null) return;
+        isScreenTorchOn = true;
+
+        try {
+            Window win = getWindow();
+            if (win != null) {
+                WindowManager.LayoutParams lp = win.getAttributes();
+                savedWindowBrightness = lp.screenBrightness;
+                lp.screenBrightness = 1.0f;
+                win.setAttributes(lp);
+            }
+        } catch (Exception ignored) {
+        }
+
+        if (screenTorchOverlay == null) {
+            screenTorchOverlay = new FrameLayout(this);
+            screenTorchOverlay.setBackgroundColor(Color.WHITE);
+            screenTorchOverlay.setClickable(true);
+
+            TextView hint = new TextView(this);
+            hint.setText("Экранный фонарик\nНажмите в любое место, чтобы выключить");
+            hint.setTextColor(Color.DKGRAY);
+            hint.setTextSize(15f);
+            hint.setGravity(Gravity.CENTER);
+            FrameLayout.LayoutParams hintLp = new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER);
+            screenTorchOverlay.addView(hint, hintLp);
+
+            screenTorchOverlay.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    turnOffScreenTorch();
+                    if (ccTorchBtn != null) {
+                        ccTorchBtn.setText("Фонарик: ВЫКЛ");
+                    }
+                }
+            });
+
+            screenSwitcher.addView(screenTorchOverlay, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.FILL_PARENT,
+                    FrameLayout.LayoutParams.FILL_PARENT));
+        }
+        screenTorchOverlay.setVisibility(View.VISIBLE);
+    }
+
+    private void turnOffScreenTorch() {
+        isScreenTorchOn = false;
+        try {
+            Window win = getWindow();
+            if (win != null) {
+                WindowManager.LayoutParams lp = win.getAttributes();
+                lp.screenBrightness = savedWindowBrightness;
+                win.setAttributes(lp);
+            }
+        } catch (Exception ignored) {
+        }
+        if (screenTorchOverlay != null) {
+            screenTorchOverlay.setVisibility(View.GONE);
+        }
+    }
+
+    // --- Очистка памяти ---
+    private void cleanMemoryAsync() {
+        if (ccCleanMemBtn != null) {
+            ccCleanMemBtn.setEnabled(false);
+        }
+        final long beforeMb = getAvailableRamMb();
+        final String myPkg = getPackageName();
+
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+                    if (am != null) {
+                        Method killBgMethod = null;
+                        try {
+                            killBgMethod = ActivityManager.class.getMethod("killBackgroundProcesses", String.class);
+                        } catch (NoSuchMethodException ignored) {
+                        }
+
+                        List<ActivityManager.RunningAppProcessInfo> running = am.getRunningAppProcesses();
+                        if (running != null) {
+                            for (ActivityManager.RunningAppProcessInfo proc : running) {
+                                if (proc == null || proc.pkgList == null) continue;
+                                // Пропускаем критически важные системные и видимые процессы
+                                if (proc.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE) {
+                                    continue;
+                                }
+                                for (int i = 0; i < proc.pkgList.length; i++) {
+                                    String pkg = proc.pkgList[i];
+                                    if (pkg == null || myPkg.equals(pkg) || "android".equals(pkg) || "com.android.phone".equals(pkg)) {
+                                        continue;
+                                    }
+                                    if (killBgMethod != null) {
+                                        try {
+                                            killBgMethod.invoke(am, pkg);
+                                        } catch (Exception ignored) {
+                                        }
+                                    } else {
+                                        // Фоллбэк для API 1-7
+                                        try {
+                                            am.restartPackage(pkg);
+                                        } catch (Exception ignored) {
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+
+                iconCache.clear();
+                loadingIcons.clear();
+                System.gc();
+
+                try {
+                    Thread.sleep(350);
+                } catch (InterruptedException ignored) {
+                }
+
+                final long afterMb = getAvailableRamMb();
+                final long freedMb = Math.max(0L, afterMb - beforeMb);
+
+                if (mainHandler != null) {
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (ccCleanMemBtn != null) {
+                                ccCleanMemBtn.setEnabled(true);
+                            }
+                            updateControlCenterStats();
+                            Toast.makeText(MainActivity.this,
+                                    "Освобождено: " + freedMb + " МБ (свободно " + afterMb + " МБ)",
+                                    Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    // ==================== КОНЕЦ БЛОКА CONTROL CENTER ====================
 
     private boolean isDefaultLauncher() {
         try {
@@ -714,8 +1946,29 @@ public class MainActivity extends Activity {
 
     private void openSettingsScreen() {
         inSettingsScreen = true;
+        if (inControlCenterScreen) {
+            inControlCenterScreen = false;
+            if (mainHandler != null) {
+                mainHandler.removeCallbacks(ccRefreshRunnable);
+            }
+            unregisterBatteryReceiverSafe();
+            if (controlCenterScroll != null) {
+                controlCenterScroll.setVisibility(View.GONE);
+            }
+        }
         updateDefaultLauncherBanner();
         cbShowSearch.setChecked(showSearch);
+        if (!showSearch) {
+            webSearch = false;
+            cbWebSearch.setChecked(false);
+            cbWebSearch.setEnabled(false);
+        } else {
+            cbWebSearch.setEnabled(true);
+            cbWebSearch.setChecked(webSearch);
+        }
+        spSearchEngine.setSelection(searchEngineIndex);
+        spSearchEngine.setVisibility((showSearch && webSearch) ? View.VISIBLE : View.GONE);
+
         cbShowIcons.setChecked(showIcons);
 
         if (!showIcons) {
@@ -732,6 +1985,7 @@ public class MainActivity extends Activity {
         cbDarkTheme.setChecked(darkTheme);
         cbShowDock.setChecked(showDock);
         cbDockIcons.setChecked(dockIcons);
+        cbControlCenter.setChecked(controlCenterEnabled);
         cbAntiOom.setEnabled(true);
         cbAntiOom.setChecked(antiOom);
 
@@ -762,6 +2016,14 @@ public class MainActivity extends Activity {
 
     private void loadSettings() {
         showSearch = prefs.getBoolean(KEY_SHOW_SEARCH, true);
+        webSearch = prefs.getBoolean(KEY_WEB_SEARCH, false);
+        if (!showSearch) {
+            webSearch = false;
+        }
+        searchEngineIndex = prefs.getInt(KEY_SEARCH_ENGINE, 0);
+        if (searchEngineIndex < 0 || searchEngineIndex >= SEARCH_ENGINE_URLS.length) {
+            searchEngineIndex = 0;
+        }
         showIcons = prefs.getBoolean(KEY_SHOW_ICONS, false);
         showLabels = prefs.getBoolean(KEY_SHOW_LABELS, true);
         if (!showIcons) {
@@ -772,12 +2034,15 @@ public class MainActivity extends Activity {
         darkTheme = prefs.getBoolean(KEY_DARK_THEME, true);
         showDock = prefs.getBoolean(KEY_SHOW_DOCK, true);
         dockIcons = prefs.getBoolean(KEY_DOCK_ICONS, true);
+        controlCenterEnabled = prefs.getBoolean(KEY_CONTROL_CENTER, false);
         antiOom = prefs.getBoolean(KEY_ANTI_OOM, false);
     }
 
     private void saveSettings() {
         SharedPreferences.Editor ed = prefs.edit();
         ed.putBoolean(KEY_SHOW_SEARCH, showSearch);
+        ed.putBoolean(KEY_WEB_SEARCH, webSearch);
+        ed.putInt(KEY_SEARCH_ENGINE, searchEngineIndex);
         ed.putBoolean(KEY_SHOW_ICONS, showIcons);
         ed.putBoolean(KEY_SHOW_LABELS, showLabels);
         ed.putBoolean(KEY_GRID_MODE, gridMode);
@@ -785,6 +2050,7 @@ public class MainActivity extends Activity {
         ed.putBoolean(KEY_DARK_THEME, darkTheme);
         ed.putBoolean(KEY_SHOW_DOCK, showDock);
         ed.putBoolean(KEY_DOCK_ICONS, dockIcons);
+        ed.putBoolean(KEY_CONTROL_CENTER, controlCenterEnabled);
         ed.putBoolean(KEY_ANTI_OOM, antiOom);
         ed.commit();
     }
@@ -797,26 +2063,32 @@ public class MainActivity extends Activity {
         int dividerColor = darkTheme ? Color.rgb(55, 55, 55) : Color.rgb(200, 200, 200);
 
         if (showSearch) {
-            searchBox.setVisibility(View.VISIBLE);
+            searchContainer.setVisibility(View.VISIBLE);
+            webSearchBtn.setVisibility(webSearch ? View.VISIBLE : View.GONE);
+            clearSearchBtn.setVisibility(searchBox.getText().length() > 0 ? View.VISIBLE : View.GONE);
         } else {
-            searchBox.setVisibility(View.GONE);
+            searchContainer.setVisibility(View.GONE);
             searchBox.clearFocus();
             hideKeyboard();
         }
 
         if (showWallpaper) {
             homeRootLayout.setBackgroundColor(darkTheme ? Color.argb(145, 0, 0, 0) : Color.argb(165, 255, 255, 255));
-            searchBox.setBackgroundColor(darkTheme ? Color.argb(180, 15, 15, 15) : Color.argb(190, 240, 240, 240));
+            searchContainer.setBackgroundColor(darkTheme ? Color.argb(180, 15, 15, 15) : Color.argb(190, 240, 240, 240));
             dockContainer.setBackgroundColor(darkTheme ? Color.argb(185, 10, 10, 10) : Color.argb(195, 240, 240, 240));
         } else {
             homeRootLayout.setBackgroundColor(bgColor);
-            searchBox.setBackgroundColor(searchBg);
+            searchContainer.setBackgroundColor(searchBg);
             dockContainer.setBackgroundColor(searchBg);
         }
+
+        searchBox.setBackgroundColor(Color.TRANSPARENT);
+        clearSearchBtn.setTextColor(hintColor);
 
         settingsRootScroll.setBackgroundColor(bgColor);
         settingsTitleView.setTextColor(textColor);
         cbShowSearch.setTextColor(textColor);
+        cbWebSearch.setTextColor(textColor);
         cbShowIcons.setTextColor(textColor);
         cbShowLabels.setTextColor(textColor);
         cbGridMode.setTextColor(textColor);
@@ -824,6 +2096,7 @@ public class MainActivity extends Activity {
         cbDarkTheme.setTextColor(textColor);
         cbShowDock.setTextColor(textColor);
         cbDockIcons.setTextColor(textColor);
+        cbControlCenter.setTextColor(textColor);
         cbAntiOom.setTextColor(textColor);
         aboutTitleView.setTextColor(textColor);
         aboutDashView.setTextColor(hintColor);
@@ -832,6 +2105,10 @@ public class MainActivity extends Activity {
         searchBox.setTextColor(textColor);
         searchBox.setHintTextColor(hintColor);
         dockDivider.setBackgroundColor(dividerColor);
+
+        if (controlCenterScroll != null) {
+            applyControlCenterTheme();
+        }
 
         if (appsView != null) {
             appsView.setBackgroundColor(Color.TRANSPARENT);
@@ -1295,6 +2572,17 @@ public class MainActivity extends Activity {
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_BACK) {
+            if (isScreenTorchOn) {
+                turnOffScreenTorch();
+                if (ccTorchBtn != null) {
+                    ccTorchBtn.setText("Фонарик: ВЫКЛ");
+                }
+                return true;
+            }
+            if (inControlCenterScreen) {
+                closeControlCenterScreen();
+                return true;
+            }
             if (inSettingsScreen) {
                 closeSettingsScreen();
                 return true;
@@ -1315,6 +2603,11 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (mainHandler != null) {
+            mainHandler.removeCallbacks(ccRefreshRunnable);
+        }
+        unregisterBatteryReceiverSafe();
+        turnOffTorch();
         try {
             unregisterReceiver(pkgReceiver);
         } catch (Exception ignored) {
